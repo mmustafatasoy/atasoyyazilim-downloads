@@ -1,0 +1,56 @@
+name: APK arsiv aktarimi
+on:
+  push:
+    branches: [apk-arsivi-20261129]
+    paths: ['.github/workflows/apk-arsivi-20261129.yml']
+permissions:
+  contents: write
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [mmustafatasoy/EymenTv, mmustafatasoy/EymenBrowser, mmustafatasoy/Gallerypro, mmaapps/eymenostv, mmaapps/Atasoysefer]
+    steps:
+      - name: APK dosyalarini dogrula ve surumlere aktar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.source }}
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, subprocess, tempfile
+          src, dst = os.environ['SOURCE'], os.environ['GITHUB_REPOSITORY']
+          def gh(*args):
+              return subprocess.check_output(['gh', *args], text=True)
+          def releases(repo):
+              pages = json.loads(gh('api','--paginate','--slurp',f'repos/{repo}/releases?per_page=100'))
+              return [r for page in pages for r in page]
+          prefix = {'EymenTv':'','EymenBrowser':'eymen-browser-', 'Gallerypro':'gallerypro-', 'eymenostv':'eymen-os-', 'Atasoysefer':'atasoy-sefer-'}[src.split('/')[1]]
+          existing = {r['tag_name']:r for r in releases(dst)}
+          for r in reversed(releases(src)):
+              files = [a for a in r['assets'] if a['name'].lower().endswith('.apk')]
+              if r['draft'] or not files: continue
+              tag = prefix+r['tag_name']
+              dest = existing.get(tag)
+              if not dest:
+                  gh('release','create',tag,'-R',dst,'--draft','--target','main','--title',r['name'] or tag,'--notes','APK arşivi · '+r['published_at'],*(['--prerelease'] if r['prerelease'] else []))
+              present = {a['name']:a for a in (dest or {}).get('assets',[])}
+              for a in files:
+                  name = a['name']
+                  assert pathlib.Path(name).name == name and not name.startswith('-')
+                  digest = a.get('digest')
+                  assert digest and digest.startswith('sha256:')
+                  if name in present:
+                      assert present[name]['digest']==digest and present[name]['size']==a['size']
+                      continue
+                  with tempfile.TemporaryDirectory() as d:
+                      path=pathlib.Path(d)/name
+                      gh('release','download',r['tag_name'],'-R',src,'--pattern',name,'--dir',d)
+                      with path.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==digest[7:]
+                      gh('release','upload',tag,str(path),'-R',dst)
+                      assets=json.loads(gh('release','view',tag,'-R',dst,'--json','assets'))['assets']
+                      copied=next(i for i in assets if i['name']==name)
+                      assert copied['digest']==digest and copied['size']==a['size']
+              if not dest or dest['draft']:
+                  gh('release','edit',tag,'-R',dst,'--draft=false','--latest=false')
